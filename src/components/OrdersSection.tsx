@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
 import Button from '@mui/material/Button'
 import Alert from '@mui/material/Alert'
 import Snackbar from '@mui/material/Snackbar'
@@ -17,16 +19,23 @@ import { Label } from '@/components/ui/label'
 import { useAuth } from '../auth.jsx'
 import { errorText } from '../api/axios.js'
 import {
+    ORDERS_KEY,
     getOrders,
     createOrder,
     updateOrder,
     deleteOrder,
-} from '../services/orderService.js'
+} from '../services/orderService'
+import type { Order, OrderPayload } from '../types'
 import OrderRow, { ORDER_STATUSES } from './OrderRow.jsx'
-import OrderFormDialog from './OrderFormDialog.jsx'
+import OrderFormDialog from './OrderFormDialog'
 import ConfirmDialog from './ConfirmDialog.jsx'
 
-const STATUS_LABEL_KEY = {
+interface FormState {
+    open: boolean
+    order: Order | null
+}
+
+const STATUS_LABEL_KEY: Record<string, string> = {
     pending: 'orders.statusPending',
     on_the_way: 'orders.statusOnTheWay',
     delivered: 'orders.statusDelivered',
@@ -45,67 +54,83 @@ const HEAD_CELLS = [
 function OrdersSection() {
     const { t } = useTranslation()
     const { token } = useAuth()
-    const [orders, setOrders] = useState([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState('')
-    const [form, setForm] = useState({ open: false, order: null })
-    const [confirm, setConfirm] = useState(null)
-    const [confirmBusy, setConfirmBusy] = useState(false)
-    const [confirmError, setConfirmError] = useState('')
-    const [toast, setToast] = useState('')
-    const [search, setSearch] = useState('')
-    const [statusFilter, setStatusFilter] = useState('')
+    const queryClient = useQueryClient()
 
-    const load = useCallback(async () => {
-        setError('')
-        try {
-            setOrders(await getOrders())
-        } catch (err) {
-            setError(errorText(err))
-        } finally {
-            setLoading(false)
-        }
-    }, [])
+    const [form, setForm] = useState<FormState>({ open: false, order: null })
+    const [confirm, setConfirm] = useState<Order | null>(null)
+    const [toast, setToast] = useState<string>('')
+    const [search, setSearch] = useState<string>('')
+    const [statusFilter, setStatusFilter] = useState<string>('')
 
-    useEffect(() => {
-        load()
-    }, [load])
+    // useQuery: ma'lumotni olish. isLoading va error avtomatik beriladi
+    const { data, isLoading, isFetching, error, refetch } = useQuery<Order[], AxiosError>({
+        queryKey: ORDERS_KEY,
+        queryFn: getOrders,
+    })
+    const orders = data ?? []
+
+    // useMutation: ma'lumot yozish. Muvaffaqiyatli bo'lsa cache eskiradi va ro'yxat qayta yuklanadi
+    const invalidateOrders = () => queryClient.invalidateQueries({ queryKey: ORDERS_KEY })
+
+    const createMutation = useMutation({
+        mutationFn: (values: OrderPayload) => createOrder(values),
+        onSuccess: invalidateOrders,
+    })
+
+    const updateMutation = useMutation({
+        mutationFn: ({ id, values }: { id: string; values: OrderPayload }) =>
+            updateOrder(id, values),
+        onSuccess: invalidateOrders,
+    })
+
+    const deleteMutation = useMutation({
+        mutationFn: (id: string) => deleteOrder(id),
+        onSuccess: invalidateOrders,
+    })
 
     const filtered = useMemo(() => {
         const q = search.trim().toLowerCase()
-        return orders.filter(
+        return (data ?? []).filter(
             (o) =>
                 (!q || (o.customerName || '').toLowerCase().includes(q)) &&
                 (!statusFilter || o.status === statusFilter)
         )
-    }, [orders, search, statusFilter])
+    }, [data, search, statusFilter])
 
-    async function handleSave(values) {
-        if (form.order) {
-            await updateOrder(form.order._id, values)
+    // Dialog xatoni o'zi ko'rsatishi uchun mutateAsync ishlatiladi (xato yuqoriga uzatiladi)
+    async function handleSave(values: OrderPayload) {
+        const editing = form.order
+        if (editing) {
+            await updateMutation.mutateAsync({ id: editing._id, values })
         } else {
-            await createOrder(values)
+            await createMutation.mutateAsync(values)
         }
-        const wasEditing = !!form.order
         setForm({ open: false, order: null })
-        setToast(wasEditing ? t('orders.updated') : t('orders.created'))
-        await load()
+        setToast(editing ? t('orders.updated') : t('orders.created'))
     }
 
     async function handleConfirmDelete() {
         if (!confirm) return
-        setConfirmBusy(true)
-        setConfirmError('')
         try {
-            await deleteOrder(confirm._id)
-            setOrders((prev) => prev.filter((o) => o._id !== confirm._id))
+            await deleteMutation.mutateAsync(confirm._id)
             setConfirm(null)
             setToast(t('orders.deleted'))
-        } catch (err) {
-            setConfirmError(errorText(err))
-        } finally {
-            setConfirmBusy(false)
+        } catch {
+            // xato deleteMutation.error orqali dialogda ko'rsatiladi
         }
+    }
+
+    function handleCloseConfirm() {
+        setConfirm(null)
+        deleteMutation.reset()
+    }
+
+    function handleSearchChange(e: React.ChangeEvent<HTMLInputElement>) {
+        setSearch(e.target.value)
+    }
+
+    function handleStatusChange(e: React.ChangeEvent<HTMLSelectElement>) {
+        setStatusFilter(e.target.value)
     }
 
     return (
@@ -121,7 +146,7 @@ function OrdersSection() {
                             className="pl-10"
                             placeholder={t('orders.searchPh')}
                             value={search}
-                            onChange={(e) => setSearch(e.target.value)}
+                            onChange={handleSearchChange}
                         />
                     </div>
                 </div>
@@ -131,11 +156,11 @@ function OrdersSection() {
                     <select
                         id="order-status-filter"
                         value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value)}
+                        onChange={handleStatusChange}
                         className="h-11 rounded-xl border-2 border-input bg-white px-3 text-[15px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20"
                     >
                         <option value="">{t('orders.all')}</option>
-                        {ORDER_STATUSES.map((s) => (
+                        {ORDER_STATUSES.map((s: string) => (
                             <option key={s} value={s}>
                                 {t(STATUS_LABEL_KEY[s])}
                             </option>
@@ -156,7 +181,7 @@ function OrdersSection() {
                 </div>
             </div>
 
-            {loading && (
+            {isLoading && (
                 <div className="flex justify-center py-20" aria-busy="true">
                     <CircularProgress />
                 </div>
@@ -170,35 +195,33 @@ function OrdersSection() {
                         <Button
                             color="inherit"
                             size="small"
+                            disabled={isFetching}
                             startIcon={<RefreshCw className="size-4" />}
-                            onClick={() => {
-                                setLoading(true)
-                                load()
-                            }}
+                            onClick={() => refetch()}
                         >
                             {t('orders.retry')}
                         </Button>
                     }
                 >
-                    {error}
+                    {errorText(error)}
                 </Alert>
             )}
 
-            {!loading && !error && orders.length === 0 && (
+            {!isLoading && !error && orders.length === 0 && (
                 <div className="rounded-2xl border border-line bg-white px-5 py-12 text-center text-subtle">
                     <PackageOpen className="mx-auto mb-3 size-10 text-sand" />
                     <p>{t('orders.empty')}</p>
                 </div>
             )}
 
-            {!loading && !error && orders.length > 0 && filtered.length === 0 && (
+            {!isLoading && !error && orders.length > 0 && filtered.length === 0 && (
                 <div className="rounded-2xl border border-line bg-white px-5 py-12 text-center text-subtle">
                     <Search className="mx-auto mb-3 size-10 text-sand" />
                     <p>{t('orders.noResults')}</p>
                 </div>
             )}
 
-            {!loading && !error && filtered.length > 0 && (
+            {!isLoading && !error && filtered.length > 0 && (
                 <TableContainer
                     component={Paper}
                     elevation={0}
@@ -225,7 +248,7 @@ function OrdersSection() {
                                 <OrderRow
                                     key={order._id}
                                     order={order}
-                                    onEdit={token ? (o) => setForm({ open: true, order: o }) : undefined}
+                                    onEdit={token ? (o: Order) => setForm({ open: true, order: o }) : undefined}
                                     onDelete={token ? setConfirm : undefined}
                                 />
                             ))}
@@ -237,7 +260,7 @@ function OrdersSection() {
             <OrderFormDialog
                 open={form.open}
                 order={form.order}
-                onOpenChange={(open) => setForm((f) => ({ ...f, open }))}
+                onOpenChange={(open: boolean) => setForm((f) => ({ ...f, open }))}
                 onSubmit={handleSave}
             />
 
@@ -254,9 +277,9 @@ function OrdersSection() {
                     ) : null
                 }
                 onConfirm={handleConfirmDelete}
-                onClose={() => setConfirm(null)}
-                busy={confirmBusy}
-                error={confirmError}
+                onClose={handleCloseConfirm}
+                busy={deleteMutation.isPending}
+                error={deleteMutation.error ? errorText(deleteMutation.error) : ''}
             />
 
             <Snackbar

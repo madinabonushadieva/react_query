@@ -3,8 +3,8 @@ import Tabs from '@mui/material/Tabs'
 import Tab from '@mui/material/Tab'
 import Box from '@mui/material/Box'
 import { useTranslation } from 'react-i18next'
-import CouriersSection from '../components/CouriersSection.jsx'
-import OrdersSection from '../components/OrdersSection.jsx'
+import CouriersSection from '../components/CouriersSection'
+import OrdersSection from '../components/OrdersSection'
 
 function Dashboard() {
     const { t } = useTranslation()

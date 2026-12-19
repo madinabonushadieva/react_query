@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import Button from '@mui/material/Button'
 import TextField from '@mui/material/TextField'
-import MenuItem from '@mui/material/MenuItem'
 import FormControlLabel from '@mui/material/FormControlLabel'
 import Switch from '@mui/material/Switch'
 import Alert from '@mui/material/Alert'
@@ -11,19 +12,52 @@ import DialogTitle from '@mui/material/DialogTitle'
 import DialogContent from '@mui/material/DialogContent'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '../api/axios.js'
-import { getCouriers } from '../services/courierService.js'
+import { COURIERS_KEY, getCouriers } from '../services/courierService'
+import type { Courier, Order, OrderPayload, OrderStatus } from '../types'
 import { ORDER_STATUSES } from './OrderRow.jsx'
 
-const STATUS_LABEL_KEY = {
+interface OrderFormValues {
+    customerName: string
+    address: string
+    price: string
+    status: OrderStatus
+    isPaid: boolean
+    courier: string
+}
+
+type TextField = 'customerName' | 'address' | 'price' | 'status' | 'courier'
+type FormErrors = Partial<Record<'customerName' | 'address' | 'price', string>>
+
+interface OrderFormProps {
+    order: Order | null
+    onSubmit: (payload: OrderPayload) => Promise<void>
+    onCancel: () => void
+}
+
+interface OrderFormDialogProps {
+    open: boolean
+    order: Order | null
+    onOpenChange: (open: boolean) => void
+    onSubmit: (payload: OrderPayload) => Promise<void>
+}
+
+const STATUS_LABEL_KEY: Record<string, string> = {
     pending: 'orders.statusPending',
     on_the_way: 'orders.statusOnTheWay',
     delivered: 'orders.statusDelivered',
     cancelled: 'orders.statusCancelled',
 }
 
-const EMPTY = { customerName: '', address: '', price: '', status: 'pending', isPaid: false, courier: '' }
+const EMPTY: OrderFormValues = {
+    customerName: '',
+    address: '',
+    price: '',
+    status: 'pending',
+    isPaid: false,
+    courier: '',
+}
 
-function toFormValues(order) {
+function toFormValues(order: Order | null): OrderFormValues {
     if (!order) return EMPTY
     return {
         customerName: order.customerName ?? '',
@@ -35,50 +69,39 @@ function toFormValues(order) {
     }
 }
 
-function validate(v, t) {
-    const errors = {}
+function validate(v: OrderFormValues, t: TFunction): FormErrors {
+    const errors: FormErrors = {}
     if (v.customerName.trim().length < 2) errors.customerName = t('orders.errCustomer')
     if (v.address.trim().length < 3) errors.address = t('orders.errAddress')
     if (v.price === '' || Number(v.price) <= 0) errors.price = t('orders.errPrice')
     return errors
 }
 
-function OrderForm({ order, onSubmit, onCancel }) {
+function OrderForm({ order, onSubmit, onCancel }: OrderFormProps) {
     const { t } = useTranslation()
-    const [values, setValues] = useState(() => toFormValues(order))
-    const [errors, setErrors] = useState({})
-    const [serverError, setServerError] = useState('')
-    const [busy, setBusy] = useState(false)
-    const [couriers, setCouriers] = useState([])
-    const [couriersLoading, setCouriersLoading] = useState(false)
+    const [values, setValues] = useState<OrderFormValues>(() => toFormValues(order))
+    const [errors, setErrors] = useState<FormErrors>({})
+    const [serverError, setServerError] = useState<string>('')
+    const [busy, setBusy] = useState<boolean>(false)
 
-    useEffect(() => {
-        let active = true
-        setCouriersLoading(true)
-        getCouriers()
-            .then((list) => {
-                if (active) setCouriers(list)
-            })
-            .catch(() => {})
-            .finally(() => {
-                if (active) setCouriersLoading(false)
-            })
-        return () => {
-            active = false
+    // Kuryerlar ro'yxati — Kuryerlar bo'limi bilan bir xil cache'dan olinadi
+    const { data: couriers = [], isLoading: couriersLoading } = useQuery<Courier[]>({
+        queryKey: COURIERS_KEY,
+        queryFn: getCouriers,
+    })
+
+    const change =
+        (field: TextField) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            const val = e.target.value
+            setValues((prev) => ({ ...prev, [field]: val }))
+            setErrors((prev) => ({ ...prev, [field]: undefined }))
         }
-    }, [])
 
-    const change = (field) => (e) => {
-        const val = e.target.value
-        setValues((prev) => ({ ...prev, [field]: val }))
-        setErrors((prev) => ({ ...prev, [field]: undefined }))
-    }
-
-    const togglePaid = (e) => {
+    const togglePaid = (e: React.ChangeEvent<HTMLInputElement>) => {
         setValues((prev) => ({ ...prev, isPaid: e.target.checked }))
     }
 
-    const handleSubmit = async (e) => {
+    const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault()
         const found = validate(values, t)
         setErrors(found)
@@ -86,7 +109,7 @@ function OrderForm({ order, onSubmit, onCancel }) {
 
         setBusy(true)
         setServerError('')
-        const payload = {
+        const payload: OrderPayload = {
             customerName: values.customerName.trim(),
             address: values.address.trim(),
             price: Number(values.price),
@@ -140,7 +163,7 @@ function OrderForm({ order, onSubmit, onCancel }) {
                     onChange={change('status')}
                     slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
                 >
-                    {ORDER_STATUSES.map((s) => (
+                    {ORDER_STATUSES.map((s: string) => (
                         <option key={s} value={s}>
                             {t(STATUS_LABEL_KEY[s])}
                         </option>
@@ -186,7 +209,7 @@ function OrderForm({ order, onSubmit, onCancel }) {
     )
 }
 
-function OrderFormDialog({ open, order, onOpenChange, onSubmit }) {
+function OrderFormDialog({ open, order, onOpenChange, onSubmit }: OrderFormDialogProps) {
     const { t } = useTranslation()
     return (
         <Dialog open={open} onClose={() => onOpenChange(false)} maxWidth="sm" fullWidth>

@@ -1,92 +1,123 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
 import Button from '@mui/material/Button'
 import Alert from '@mui/material/Alert'
 import Snackbar from '@mui/material/Snackbar'
 import CircularProgress from '@mui/material/CircularProgress'
 import { Lock, Plus, RefreshCw, Search, Users } from 'lucide-react'
 import { useTranslation, Trans } from 'react-i18next'
-import { Input } from '@/components/ui/input'
+import { Input } from '@/components/ui/input' 
 import { Label } from '@/components/ui/label'
 import { VEHICLES } from '@/lib/vehicles'
 import { useAuth } from '../auth.jsx'
 import { errorText } from '../api/axios.js'
 import {
+    COURIERS_KEY,
     getCouriers,
     createCourier,
     updateCourier,
     deleteCourier,
-} from '../services/courierService.js'
+} from '../services/courierService'
+import { ORDERS_KEY } from '../services/orderService'
+import type { Courier, CourierPayload } from '../types'
 import PageBanner from './PageBanner.jsx'
 import CourierCard from './CourierCard.jsx'
 import CourierFormDialog from './CourierFormDialog.jsx'
 import ConfirmDialog from './ConfirmDialog.jsx'
 
+interface FormState {
+    open: boolean
+    courier: Courier | null
+}
+
 function CouriersSection() {
     const { t } = useTranslation()
     const { token } = useAuth()
-    const [couriers, setCouriers] = useState([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState('')
-    const [search, setSearch] = useState('')
-    const [vehicle, setVehicle] = useState('')
-    const [form, setForm] = useState({ open: false, courier: null })
-    const [confirm, setConfirm] = useState(null)
-    const [confirmBusy, setConfirmBusy] = useState(false)
-    const [confirmError, setConfirmError] = useState('')
-    const [toast, setToast] = useState('')
+    const queryClient = useQueryClient()
 
-    const load = useCallback(async () => {
-        setError('')
-        try {
-            setCouriers(await getCouriers())
-        } catch (err) {
-            setError(errorText(err))
-        } finally {
-            setLoading(false)
-        }
-    }, [])
+    const [search, setSearch] = useState<string>('')
+    const [vehicle, setVehicle] = useState<string>('')
+    const [form, setForm] = useState<FormState>({ open: false, courier: null })
+    const [confirm, setConfirm] = useState<Courier | null>(null)
+    const [toast, setToast] = useState<string>('')
 
-    useEffect(() => {
-        load()
-    }, [load])
+    // useQuery: ma'lumotni olish. isLoading va error avtomatik beriladi
+    const { data, isLoading, isFetching, error, refetch } = useQuery<Courier[], AxiosError>({
+        queryKey: COURIERS_KEY,
+        queryFn: getCouriers,
+    })
 
-    async function handleSave(values) {
-        if (form.courier) {
-            await updateCourier(form.courier._id, values)
+    // Kuryer o'zgarganda buyurtmalardagi kuryer ma'lumoti ham eskiradi,
+    // shuning uchun ikkala cache ham yangilanadi
+    const invalidateAll = () =>
+        Promise.all([
+            queryClient.invalidateQueries({ queryKey: COURIERS_KEY }),
+            queryClient.invalidateQueries({ queryKey: ORDERS_KEY }),
+        ])
+
+    // useMutation: ma'lumot yozish (POST, PUT, DELETE)
+    const createMutation = useMutation({
+        mutationFn: (values: CourierPayload) => createCourier(values),
+        onSuccess: invalidateAll,
+    })
+
+    const updateMutation = useMutation({
+        mutationFn: ({ id, values }: { id: string; values: CourierPayload }) =>
+            updateCourier(id, values),
+        onSuccess: invalidateAll,
+    })
+
+    const deleteMutation = useMutation({
+        mutationFn: (id: string) => deleteCourier(id),
+        onSuccess: invalidateAll,
+    })
+
+    // Dialog xatoni o'zi ko'rsatishi uchun mutateAsync ishlatiladi (xato yuqoriga uzatiladi)
+    async function handleSave(values: CourierPayload) {
+        const editing = form.courier
+        if (editing) {
+            await updateMutation.mutateAsync({ id: editing._id, values })
         } else {
-            await createCourier(values)
+            await createMutation.mutateAsync(values)
         }
-        const wasEditing = !!form.courier
         setForm({ open: false, courier: null })
-        setToast(wasEditing ? t('couriers.updated') : t('couriers.created'))
-        await load()
+        setToast(editing ? t('couriers.updated') : t('couriers.created'))
     }
 
     async function handleConfirmDelete() {
         if (!confirm) return
-        setConfirmBusy(true)
-        setConfirmError('')
         try {
-            await deleteCourier(confirm._id)
-            setCouriers((prev) => prev.filter((c) => c._id !== confirm._id))
+            await deleteMutation.mutateAsync(confirm._id)
             setConfirm(null)
             setToast(t('couriers.deleted'))
-        } catch (err) {
-            setConfirmError(errorText(err))
-        } finally {
-            setConfirmBusy(false)
+        } catch {
+            // xato deleteMutation.error orqali dialogda ko'rsatiladi
         }
+    }
+
+    function handleCloseConfirm() {
+        setConfirm(null)
+        deleteMutation.reset()
+    }
+
+    function handleSearchChange(e: React.ChangeEvent<HTMLInputElement>) {
+        setSearch(e.target.value)
+    }
+
+    function handleVehicleChange(e: React.ChangeEvent<HTMLSelectElement>) {
+        setVehicle(e.target.value)
     }
 
     const filtered = useMemo(() => {
         const q = search.trim().toLowerCase()
-        return couriers.filter(
+        return (data ?? []).filter(
             (c) =>
                 (!q || (c.fullname || '').toLowerCase().includes(q)) &&
                 (!vehicle || (c.vehicle || '').toLowerCase() === vehicle)
         )
-    }, [couriers, search, vehicle])
+    }, [data, search, vehicle])
 
     return (
         <div>
@@ -122,7 +153,7 @@ function CouriersSection() {
                                 className="pl-10"
                                 placeholder={t('couriers.searchPh')}
                                 value={search}
-                                onChange={(e) => setSearch(e.target.value)}
+                                onChange={handleSearchChange}
                             />
                         </div>
                     </div>
@@ -132,7 +163,7 @@ function CouriersSection() {
                         <select
                             id="vehicle-filter"
                             value={vehicle}
-                            onChange={(e) => setVehicle(e.target.value)}
+                            onChange={handleVehicleChange}
                             className="h-11 rounded-xl border-2 border-input bg-white px-3 text-[15px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/20"
                         >
                             <option value="">{t('couriers.all')}</option>
@@ -145,7 +176,7 @@ function CouriersSection() {
                     </div>
 
                     <div className="flex flex-1 items-center justify-between gap-4 lg:justify-end">
-                        {!loading && !error && (
+                        {!isLoading && !error && (
                             <span className="text-sm text-subtle" aria-live="polite">
                                 {t('couriers.found', { count: filtered.length })}
                             </span>
@@ -162,7 +193,7 @@ function CouriersSection() {
                     </div>
                 </div>
 
-                {loading && (
+                {isLoading && (
                     <div className="flex justify-center py-20" aria-busy="true">
                         <CircularProgress />
                     </div>
@@ -176,34 +207,32 @@ function CouriersSection() {
                             <Button
                                 color="inherit"
                                 size="small"
+                                disabled={isFetching}
                                 startIcon={<RefreshCw className="size-4" />}
-                                onClick={() => {
-                                    setLoading(true)
-                                    load()
-                                }}
+                                onClick={() => refetch()}
                             >
                                 {t('couriers.retry')}
                             </Button>
                         }
                     >
-                        {error}
+                        {errorText(error)}
                     </Alert>
                 )}
 
-                {!loading && !error && filtered.length === 0 && (
+                {!isLoading && !error && filtered.length === 0 && (
                     <div className="rounded-2xl border border-line bg-white px-5 py-12 text-center text-subtle">
                         <Users className="mx-auto mb-3 size-10 text-sand" />
                         <p>{t('couriers.empty')}</p>
                     </div>
                 )}
 
-                {!loading && (
+                {!isLoading && (
                     <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                         {filtered.map((c) => (
                             <CourierCard
                                 key={c._id}
                                 courier={c}
-                                onEdit={token ? (courier) => setForm({ open: true, courier }) : undefined}
+                                onEdit={token ? (courier: Courier) => setForm({ open: true, courier }) : undefined}
                                 onDelete={token ? setConfirm : undefined}
                             />
                         ))}
@@ -214,7 +243,7 @@ function CouriersSection() {
             <CourierFormDialog
                 open={form.open}
                 courier={form.courier}
-                onOpenChange={(open) => setForm((f) => ({ ...f, open }))}
+                onOpenChange={(open: boolean) => setForm((f) => ({ ...f, open }))}
                 onSubmit={handleSave}
             />
 
@@ -231,9 +260,9 @@ function CouriersSection() {
                     ) : null
                 }
                 onConfirm={handleConfirmDelete}
-                onClose={() => setConfirm(null)}
-                busy={confirmBusy}
-                error={confirmError}
+                onClose={handleCloseConfirm}
+                busy={deleteMutation.isPending}
+                error={deleteMutation.error ? errorText(deleteMutation.error) : ''}
             />
 
             <Snackbar
